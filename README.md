@@ -12,16 +12,18 @@ Requires Node.js 18 or newer.
 ```json
 {
   "token": "YOUR_BOT_TOKEN",
-  "guildId": "",
-  "webhookUrl": ""
+  "guilds": {
+    "SERVER_ID": { "webhookUrl": "" },
+    "OTHER_SERVER_ID": { "webhookUrl": "" }
+  }
 }
 ```
 
-`guildId` is optional. A server id registers `/start`, `/help`, and `/epic` on that server right away. Leave it empty and the commands are registered globally, which can take up to an hour to show up.
+Each server id under `guilds` gets `/start`, `/help`, `/locker`, and `/epic` right away. Leave `guilds` empty and the commands are registered globally, which can take up to an hour to show up.
 
-`webhookUrl` is optional. Paste a Discord webhook URL to log each swap: the Discord user, both account ids, the names before and after, and whether the swap finished. Leave it empty to skip logging. You can use `DISCORD_WEBHOOK_URL` instead of the file.
+`webhookUrl` is optional and belongs to that server id. A swap is logged to the webhook of the server where the command was used: the Discord user, both account ids, the names before and after, and whether the swap finished. A server with an empty webhook still has the commands, and that swap is not posted to another server.
 
-You can use `DISCORD_TOKEN` and `DISCORD_GUILD_ID` instead of the file. The file wins when a value is set there.
+You can use `DISCORD_TOKEN` instead of the file. The file wins when a token is set there.
 
 3. Invite the bot. On startup it prints an invite link with the `bot` and `applications.commands` scopes. It does not need extra permissions.
 
@@ -80,7 +82,7 @@ Shows the same flow in Discord.
 | `bot.js` | Discord commands and the swap flow |
 | `login.js` | Saves the Epic account used by `/epic` |
 | `src/epic.js` | Epic sign-in, profiles, and display name changes |
-| `discord.json` | Bot token and optional server id |
+| `discord.json` | Bot token, server ids, and each server's webhook |
 | `data/session.json` | Saved Epic sign-in used by `/epic` |
 | `gui/` | Desktop window and the Windows exe. It is separate from this bot. |
 

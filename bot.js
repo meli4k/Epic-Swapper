@@ -38,15 +38,28 @@ function loadConfig() {
       throw new Error("discord.json is not valid JSON.");
     }
   }
+  const guilds = {};
+  const raw = file.guilds;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [id, value] of Object.entries(raw)) {
+      const guildId = String(id || "").trim();
+      if (!/^\d{17,20}$/.test(guildId)) continue;
+      const webhookUrl = typeof value === "string" ? value : value?.webhookUrl;
+      guilds[guildId] = String(webhookUrl || "").trim();
+    }
+  }
+  const legacyId = String(file.guildId || process.env.DISCORD_GUILD_ID || "").trim();
+  if (/^\d{17,20}$/.test(legacyId) && !(legacyId in guilds)) {
+    guilds[legacyId] = String(file.webhookUrl || process.env.DISCORD_WEBHOOK_URL || "").trim();
+  }
   return {
     token: String(file.token || process.env.DISCORD_TOKEN || "").trim(),
-    guildId: String(file.guildId || process.env.DISCORD_GUILD_ID || "").trim(),
-    webhookUrl: String(file.webhookUrl || process.env.DISCORD_WEBHOOK_URL || "").trim(),
+    guilds,
   };
 }
 
-function swapWebhook() {
-  const url = loadConfig().webhookUrl;
+function webhookUrl(value) {
+  const url = String(value || "").trim();
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
@@ -57,6 +70,11 @@ function swapWebhook() {
   } catch {
     return "";
   }
+}
+
+function swapWebhook(guildId) {
+  const guilds = loadConfig().guilds;
+  return webhookUrl(guilds[String(guildId || "")] || "");
 }
 
 function freshClient() {
@@ -207,8 +225,12 @@ function accountTag(client) {
 }
 
 async function logSwap(interaction, report) {
-  const url = swapWebhook();
-  if (!url) return;
+  const guildId = interaction.guildId || "";
+  const url = swapWebhook(guildId);
+  if (!url) {
+    if (guildId) console.error(`No swap webhook for server ${guildId}. Add webhookUrl under that id in discord.json.`);
+    return;
+  }
   const embed = new EmbedBuilder()
     .setTitle(report.title)
     .setColor(report.color)
@@ -230,7 +252,7 @@ async function logSwap(interaction, report) {
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
-      console.error(`Swap log was refused (${response.status}). Create a new webhook and put it in discord.json.`);
+      console.error(`Swap log for server ${guildId} was refused (${response.status}). Create a new webhook and put it under that server id in discord.json.`);
     }
   } catch (error) {
     console.error(error.message || "Could not send the swap log.");
@@ -1061,16 +1083,26 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 client.once(Events.ClientReady, async (ready) => {
   const config = loadConfig();
   const rest = new REST({ version: "10" }).setToken(config.token);
-  const route = config.guildId
-    ? Routes.applicationGuildCommands(ready.user.id, config.guildId)
-    : Routes.applicationCommands(ready.user.id);
-  await rest.put(route, { body: commands });
+  const guildIds = Object.keys(config.guilds);
+  if (!guildIds.length) {
+    await rest.put(Routes.applicationCommands(ready.user.id), { body: commands });
+    console.log("Slash commands registered. They can take up to an hour to appear.");
+  } else {
+    for (const guildId of guildIds) {
+      try {
+        await rest.put(Routes.applicationGuildCommands(ready.user.id, guildId), { body: commands });
+        console.log(`Slash commands registered for server ${guildId}.`);
+      } catch (error) {
+        console.error(`Could not register commands for server ${guildId}. ${error?.message || "Discord refused that server."}`);
+      }
+    }
+  }
   console.log(`Logged in as ${ready.user.tag}`);
-  console.log(config.guildId ? "Slash commands registered for that server." : "Slash commands registered. They can take up to an hour to appear.");
   console.log(`Invite: https://discord.com/api/oauth2/authorize?client_id=${ready.user.id}&scope=bot%20applications.commands&permissions=0`);
-  console.log(swapWebhook()
-    ? "Swap results will be posted to the webhook."
-    : "No swap webhook configured. Add webhookUrl to discord.json to log swaps.");
+  const hooked = guildIds.filter((guildId) => webhookUrl(config.guilds[guildId])).length;
+  console.log(hooked
+    ? `Swap logs follow the server. ${hooked} of ${guildIds.length} servers have a webhook.`
+    : "No swap webhooks configured. Add webhookUrl under each server id in discord.json.");
   await reportEpicSession();
 });
 
@@ -1222,8 +1254,8 @@ client.on("interactionCreate", async (interaction) => {
 const config = loadConfig();
 if (!config.token) {
   console.error("Add your Discord bot token, then run this again.");
-  console.error('Create discord.json: {"token":"YOUR_BOT_TOKEN","guildId":""}');
-  console.error("guildId is optional. A server id makes /start, /help, and /epic appear immediately.");
+  console.error('Create discord.json: {"token":"YOUR_BOT_TOKEN","guilds":{"SERVER_ID":{"webhookUrl":""}}}');
+  console.error("Add each server id under guilds. Put that server's webhookUrl under the same id.");
   process.exit(1);
 }
 
