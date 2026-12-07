@@ -259,12 +259,12 @@ function readLinks(value) {
   return links;
 }
 
-function writeHttp(socket, { method, path, token, body, onStatus }) {
+function writeHttp(socket, { method, path, token, body, onStatus, host }) {
   return new Promise((resolve, reject) => {
     const payload = body == null ? null : Buffer.from(body);
     const lines = [
       `${method} ${path} HTTP/1.1`,
-      `Host: ${ACCOUNT_HOST}`,
+      `Host: ${host || ACCOUNT_HOST}`,
       `Authorization: bearer ${token}`,
       "Accept: application/json",
       `User-Agent: ${UA}`,
@@ -329,6 +329,43 @@ function writeHttp(socket, { method, path, token, body, onStatus }) {
     socket.on("data", onData);
     socket.on("error", onError);
     socket.write(Buffer.concat([Buffer.from(`${lines.join("\r\n")}\r\n\r\n`), payload || Buffer.alloc(0)]));
+  });
+}
+
+function blockedRename(result) {
+  if (!result || result.ok || result.code) return false;
+  return result.status === 403 || result.status === 0 || cloudflareLimited(result.message);
+}
+
+function putDisplayNameRaw(host, accountId, displayName, token) {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({ host, port: 443, servername: host });
+    socket.setNoDelay(true);
+    socket.setTimeout(20000);
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(error instanceof Error ? error : new Error("Could not reach Epic."));
+    };
+    socket.once("timeout", () => fail(new Error("Could not reach Epic.")));
+    socket.once("error", fail);
+    socket.once("secureConnect", () => {
+      socket.off("error", fail);
+      writeHttp(socket, {
+        method: "PUT",
+        path: `/account/api/public/account/${encodeURIComponent(accountId)}`,
+        token,
+        body: JSON.stringify({ displayName }),
+        host,
+      }).then((result) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve(result);
+      }).catch(fail);
+    });
   });
 }
 
@@ -1490,32 +1527,28 @@ export class EpicClient {
     const accountId = this.accountId();
     if (!accountId) throw new Error("That Epic sign-in is missing an account id.");
     const access = token || await this.launcherAccessToken();
-    const response = await epicFetch(
-      `${ACCOUNT}/account/api/public/account/${encodeURIComponent(accountId)}`,
-      {
-        method: "PUT",
-        headers: {
-          Authorization: `bearer ${access}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "User-Agent": UA,
-        },
-        body: JSON.stringify({ displayName }),
+    const hosts = [ACCOUNT_HOST, "account-public-service-prod03.ol.epicgames.com"];
+    let last = null;
+    for (const host of hosts) {
+      const result = await putDisplayNameRaw(host, accountId, displayName, access);
+      if (result.ok) {
+        const next = result.displayName || displayName;
+        if (this.session) this.session.display_name = next;
+        this.save();
+        return { ok: true, status: result.status, displayName: next, message: "", code: "" };
       }
-    );
-    const payload = await readJson(response);
-    if (response.ok) {
-      const next = payload.displayName || displayName;
-      if (this.session) this.session.display_name = next;
-      this.save();
-      return { ok: true, status: response.status, displayName: next, message: "", code: "" };
+      last = result;
+      if (!blockedRename(result)) break;
     }
+    const message = clean(last?.message);
     return {
       ok: false,
-      status: response.status,
+      status: last?.status || 0,
       displayName: this.displayName(),
-      message: clean(payload.errorMessage || payload.message) || `Epic refused the change (${response.status}).`,
-      code: String(payload.errorCode || ""),
+      message: blockedRename(last) || !message
+        ? "Epic refused the capitalization change."
+        : message,
+      code: String(last?.code || ""),
     };
   }
 
